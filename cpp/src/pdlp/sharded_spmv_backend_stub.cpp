@@ -13,6 +13,8 @@
 namespace cuopt::mathematical_optimization::pdlp::sharded_backend {
 
 bool enabled() { return false; }
+bool spmv_arm_enabled() { return false; }
+bool spmm_arm_enabled() { return false; }
 
 struct matrix {};
 void matrix_deleter::operator()(matrix* m) const noexcept { delete m; }
@@ -23,5 +25,7 @@ matrix_ptr adopt_csr(std::int64_t, std::int64_t, const int*, const int*, const d
 }
 
 void spmv(matrix&, const double*, double*, double, double, cudaStream_t) {}
+
+void spmm(matrix&, const double*, double*, std::int64_t, double, double, cudaStream_t) {}
 
 }  // namespace cuopt::mathematical_optimization::pdlp::sharded_backend

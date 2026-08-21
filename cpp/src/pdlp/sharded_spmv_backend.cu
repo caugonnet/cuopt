@@ -48,28 +48,40 @@ place_group* group_singleton()
   return g;
 }
 
-bool env_enabled()
+bool env_enabled(const char* var)
 {
-  const char* e = std::getenv("CUOPT_SHARDED_SPMV");
+  const char* e = std::getenv(var);
   return e != nullptr && e[0] == '1';
+}
+
+bool arm_enabled(const char* var)
+{
+  if (!env_enabled(var)) { return false; }
+  const bool ok = group_singleton() != nullptr;
+  if (!ok) {
+    std::fprintf(stderr,
+                 "[cuopt sharded backend] %s=1 but < 2 locality domains "
+                 "available; backend disabled\n",
+                 var);
+  }
+  return ok;
 }
 
 }  // namespace
 
-bool enabled()
+bool spmv_arm_enabled()
 {
-  static const bool on = [] {
-    if (!env_enabled()) { return false; }
-    const bool ok = group_singleton() != nullptr;
-    if (!ok) {
-      std::fprintf(stderr,
-                   "[cuopt sharded backend] CUOPT_SHARDED_SPMV=1 but < 2 locality domains "
-                   "available; backend disabled\n");
-    }
-    return ok;
-  }();
+  static const bool on = arm_enabled("CUOPT_SHARDED_SPMV");
   return on;
 }
+
+bool spmm_arm_enabled()
+{
+  static const bool on = arm_enabled("CUOPT_SHARDED_SPMM");
+  return on;
+}
+
+bool enabled() { return spmv_arm_enabled() || spmm_arm_enabled(); }
 
 struct matrix {
   shx::sharded_csr<double> A;
@@ -112,31 +124,42 @@ matrix_ptr adopt_csr(std::int64_t rows,
     new matrix(shx::sharded_csr<double>::from_device(group, rows, cols, d_offsets, d_colinds, d_values)));
 }
 
-void spmv(matrix& m, const double* d_x, double* d_y, double alpha, double beta, cudaStream_t stream)
-{
-  auto& group = *group_singleton();
+namespace {
 
-  // Row-partitioned non-owning view over the caller's y: each shard's output
-  // range is a plain offset into the existing allocation (placement of y
-  // stays the caller's — the feasibility cut changes no owners).
-  std::vector<shx::shard<double>> y_shards;
-  y_shards.reserve(m.A.num_shards());
+// Row-partitioned non-owning view over a caller-owned output: each shard's
+// range is a plain offset into the existing allocation (placement stays the
+// caller's — the feasibility cut changes no owners). n_cols = 1 for a vector,
+// = the batch size for a row-major (ld = n_cols) dense matrix, where the row
+// split is a contiguous split.
+shx::sharded_array<double> make_row_view(const matrix& m, double* d, std::int64_t n_cols)
+{
+  std::vector<shx::shard<double>> shards;
+  shards.reserve(m.A.num_shards());
   size_t off = 0;
   for (size_t i = 0; i < m.A.num_shards(); i++) {
     const auto& sh = m.A.shard(i);
     if (sh.rows == 0) { continue; }
     shx::shard<double> s;
-    s.data          = d_y + sh.row_begin;
-    s.size          = static_cast<size_t>(sh.rows);
+    s.data          = d + static_cast<size_t>(sh.row_begin) * static_cast<size_t>(n_cols);
+    s.size          = static_cast<size_t>(sh.rows) * static_cast<size_t>(n_cols);
     s.capacity      = s.size;
     s.global_offset = off;
     s.place         = sh.place;
     s.exec          = sh.exec;
     s.stream        = sh.stream;
-    y_shards.push_back(s);
+    shards.push_back(s);
     off += s.size;
   }
-  shx::sharded_array<double> y_view(std::move(y_shards));
+  return shx::sharded_array<double>(std::move(shards));
+}
+
+}  // namespace
+
+void spmv(matrix& m, const double* d_x, double* d_y, double alpha, double beta, cudaStream_t stream)
+{
+  auto& group = *group_singleton();
+
+  auto y_view = make_row_view(m, d_y, 1);
 
   // Fork: shard streams wait on the caller's stream.
   cudaEventRecord(m.fork, stream);
@@ -147,6 +170,33 @@ void spmv(matrix& m, const double* d_x, double* d_y, double alpha, double beta, 
   shx::spmv(group, m.A, d_x, y_view, alpha, beta);
 
   // Join: the caller's stream waits on every shard stream.
+  for (size_t i = 0; i < m.A.num_shards(); i++) {
+    cudaEventRecord(m.join[i], m.A.shard(i).stream);
+    cudaStreamWaitEvent(stream, m.join[i], 0);
+  }
+}
+
+void spmm(matrix& m,
+          const double* d_B,
+          double* d_C,
+          std::int64_t n_cols,
+          double alpha,
+          double beta,
+          cudaStream_t stream)
+{
+  auto& group = *group_singleton();
+
+  auto c_view = make_row_view(m, d_C, n_cols);
+
+  // Fork/join: same stream semantics as spmv (callers observe one SpMM on
+  // `stream`). Event reuse across calls is safe: calls serialize on `stream`.
+  cudaEventRecord(m.fork, stream);
+  for (size_t i = 0; i < m.A.num_shards(); i++) {
+    cudaStreamWaitEvent(m.A.shard(i).stream, m.fork, 0);
+  }
+
+  shx::spmm(group, m.A, d_B, c_view, n_cols, alpha, beta);
+
   for (size_t i = 0; i < m.A.num_shards(); i++) {
     cudaEventRecord(m.join[i], m.A.shard(i).stream);
     cudaStreamWaitEvent(stream, m.join[i], 0);

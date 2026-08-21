@@ -20,7 +20,9 @@
 // CCCL checkout providing <cuda/experimental/sharded.cuh> in isolation; this
 // header exposes no types from it.
 //
-// Enable with CUOPT_SHARDED_SPMV=1 (requires >= 2 locality domains; degrades
+// Enable with CUOPT_SHARDED_SPMV=1 (non-batch SpMV arm) and/or
+// CUOPT_SHARDED_SPMM=1 (batch-PDLP SpMM arm; gate-2b follow-up) — each arm is
+// gated independently for clean A/Bs (requires >= 2 locality domains; degrades
 // to disabled otherwise).
 
 #include <cuda_runtime.h>
@@ -30,9 +32,16 @@
 
 namespace cuopt::mathematical_optimization::pdlp::sharded_backend {
 
-// True when the backend is enabled (env knob + >= 2 locality domains and a
-// healthy place-group construction; any failure degrades to false).
+// True when ANY arm is enabled (env knobs + >= 2 locality domains and a
+// healthy place-group construction; any failure degrades to false). Guards
+// operator adoption; per-arm dispatch uses the two functions below.
 bool enabled();
+// Route the non-batch iteration SpMVs through the sharded backend
+// (CUOPT_SHARDED_SPMV=1).
+bool spmv_arm_enabled();
+// Route the batch-PDLP iteration SpMMs through the sharded backend
+// (CUOPT_SHARDED_SPMM=1).
+bool spmm_arm_enabled();
 
 struct matrix;
 struct matrix_deleter {
@@ -57,6 +66,24 @@ matrix_ptr adopt_csr(std::int64_t rows,
 void spmv(matrix& A,
           const double* d_x,
           double* d_y,
+          double alpha,
+          double beta,
+          cudaStream_t stream);
+
+// C = alpha * A * B + beta * C, batch-PDLP shape: B and C row-major with
+// leading dimension n_cols (exactly cuOpt's batch_* dense descriptors,
+// ld = batch size). One confined cuSPARSE SpMM (CSR_ALG3, deterministic) per
+// locality-domain shard, each writing its disjoint row block of C in place
+// (row block i of C is the contiguous range C + row_begin*n_cols — row-major
+// makes the row split a contiguous split, no combine, B read whole from every
+// domain: the measured plain-shared-operand configuration). Per-shard plans
+// are cached per n_cols, so climber-count shrinks re-plan once per new size —
+// the same cadence as cuOpt's own descriptor rebuilds. Same fork/join stream
+// semantics as spmv.
+void spmm(matrix& A,
+          const double* d_B,
+          double* d_C,
+          std::int64_t n_cols,
           double alpha,
           double beta,
           cudaStream_t stream);

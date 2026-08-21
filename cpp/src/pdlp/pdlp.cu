@@ -2599,7 +2599,8 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     op_problem_scaled_.reverse_constraints.resize(0, stream_view_);
     op_problem_scaled_.reverse_offsets.resize(0, stream_view_);
 
-    // Locality-domain sharded SpMV backend (feasibility; CUOPT_SHARDED_SPMV=1):
+    // Locality-domain sharded backend (feasibility; CUOPT_SHARDED_SPMV=1 for
+    // the non-batch SpMV arm, CUOPT_SHARDED_SPMM=1 for the batch SpMM arm):
     // adopt the operators at their final addresses (post scaling + redirect).
     pdhg_solver_.get_cusparse_view().create_sharded_backend();
   }
