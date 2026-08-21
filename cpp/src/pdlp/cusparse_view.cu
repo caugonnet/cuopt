@@ -1304,6 +1304,30 @@ void cusparse_view_t<i_t, f_t>::redirect_cusparse_csr_structure_pointers(
   }
 }
 
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::create_sharded_backend()
+{
+  if constexpr (std::is_same_v<f_t, double> && std::is_same_v<i_t, int>) {
+    if (!sharded_backend::enabled()) { return; }
+    auto adopt = [](cusparseSpMatDescr_t mat) -> sharded_backend::matrix_ptr {
+      int64_t rows = 0, cols = 0, nnz = 0;
+      void *offsets = nullptr, *colinds = nullptr, *values = nullptr;
+      cusparseIndexType_t row_t, col_t;
+      cusparseIndexBase_t base;
+      cudaDataType val_t;
+      RAFT_CUSPARSE_TRY(cusparseCsrGet(
+        mat, &rows, &cols, &nnz, &offsets, &colinds, &values, &row_t, &col_t, &base, &val_t));
+      return sharded_backend::adopt_csr(rows,
+                                        cols,
+                                        static_cast<const int*>(offsets),
+                                        static_cast<const int*>(colinds),
+                                        static_cast<const double*>(values));
+    };
+    A_sharded_   = adopt(A);
+    A_T_sharded_ = adopt(A_T);
+  }
+}
+
 // Mixed precision SpMV implementation: FP32 matrix with FP64 vectors and FP64 compute type
 size_t mixed_precision_spmv_buffersize(cusparseHandle_t handle,
                                        cusparseOperation_t opA,

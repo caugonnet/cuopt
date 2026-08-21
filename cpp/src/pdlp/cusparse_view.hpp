@@ -8,6 +8,7 @@
 
 #include <cuopt/mathematical_optimization/pdlp/pdlp_hyper_params.cuh>
 #include <pdlp/pdlp_climber_strategy.hpp>
+#include <pdlp/sharded_spmv_backend.hpp>
 #include <pdlp/saddle_point.hpp>
 
 #include <mip_heuristics/problem/problem.cuh>
@@ -298,6 +299,16 @@ class cusparse_view_t {
   void redirect_cusparse_csr_structure_pointers(const mip::problem_t<i_t, f_t>& original_problem);
   // Creates SpMVOp plans. Must be called after scale_problem() so plans use the scaled matrix.
   void create_spmv_op_plans(bool is_reflected);
+
+  // Locality-domain sharded SpMV backend (feasibility study): adopt A and A_T
+  // at the addresses the descriptors actually use. Must be called after
+  // scale_problem() AND redirect_cusparse_csr_structure_pointers() (the
+  // adoption reads the pointers out of the descriptors, so it shards exactly
+  // the operator the stock path multiplies with). No-op unless
+  // CUOPT_SHARDED_SPMV=1 and f_t == double.
+  void create_sharded_backend();
+  sharded_backend::matrix_ptr A_sharded_;
+  sharded_backend::matrix_ptr A_T_sharded_;
 };
 
 // Mixed precision SpMV: FP32 matrix with FP64 vectors and FP64 compute type

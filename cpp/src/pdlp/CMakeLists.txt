@@ -36,6 +36,22 @@ set(LP_CORE_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/distributed_pdlp/partitioner.cpp
 )
 
+# Locality-domain sharded SpMV backend (feasibility study): the real
+# implementation compiles against the CCCL checkout carrying
+# <cuda/experimental/sharded.cuh> -- ONLY that one TU sees those headers
+# (plain -I precedes the pinned CCCL's -isystem) -- otherwise a permanently
+# disabled stub keeps the build identical.
+set(CUOPT_SHARDED_BACKEND_CCCL_DIR "" CACHE PATH
+    "CCCL checkout providing <cuda/experimental/sharded.cuh>; enables the locality-domain sharded SpMV backend")
+if(CUOPT_SHARDED_BACKEND_CCCL_DIR)
+  list(APPEND LP_CORE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/sharded_spmv_backend.cu)
+  set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/sharded_spmv_backend.cu
+    PROPERTIES INCLUDE_DIRECTORIES
+    "${CUOPT_SHARDED_BACKEND_CCCL_DIR}/cudax/include;${CUOPT_SHARDED_BACKEND_CCCL_DIR}/libcudacxx/include;${CUOPT_SHARDED_BACKEND_CCCL_DIR}/cub;${CUOPT_SHARDED_BACKEND_CCCL_DIR}/thrust")
+else()
+  list(APPEND LP_CORE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/sharded_spmv_backend_stub.cpp)
+endif()
+
 # C and Python adapter files
 set(LP_ADAPTER_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/utilities/cython_solve.cu
