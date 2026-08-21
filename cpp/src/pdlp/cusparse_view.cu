@@ -1397,6 +1397,12 @@ bool is_cusparse_runtime_mixed_precision_supported()
 bool is_cusparse_runtime_spmvop_supported()
 {
 #if CUOPT_CUSPARSE_VER_12_8_UP
+  // Debug/diagnostic escape hatch: force the plain-SpMV fallback path.
+  static const bool disabled = [] {
+    const char* e = std::getenv("CUOPT_DISABLE_SPMVOP");
+    return e != nullptr && e[0] == '1';
+  }();
+  if (disabled) { return false; }
   // Probe the runtimme to ensure cusparseSpMVOp is supported
   static const bool supported =
     dynamic_load_runtime::function<cusparseSpMVOp_sig>("cusparseSpMVOp").has_value();
