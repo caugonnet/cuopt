@@ -19,7 +19,7 @@ bool spmm_arm_enabled() { return false; }
 struct matrix {};
 void matrix_deleter::operator()(matrix* m) const noexcept { delete m; }
 
-matrix_ptr adopt_csr(std::int64_t, std::int64_t, const int*, const int*, const double*)
+matrix_ptr adopt_csr(const raft::handle_t&, std::int64_t, std::int64_t, const int*, const int*, const double*)
 {
   return nullptr;
 }

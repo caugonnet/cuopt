@@ -25,6 +25,8 @@
 // gated independently for clean A/Bs (requires >= 2 locality domains; degrades
 // to disabled otherwise).
 
+#include <raft/core/handle.hpp>
+
 #include <cuda_runtime.h>
 
 #include <cstdint>
@@ -32,9 +34,10 @@
 
 namespace cuopt::mathematical_optimization::pdlp::sharded_backend {
 
-// True when ANY arm is enabled (env knobs + >= 2 locality domains and a
-// healthy place-group construction; any failure degrades to false). Guards
-// operator adoption; per-arm dispatch uses the two functions below.
+// True when ANY arm's env knob is set. Guards operator adoption; the
+// locality-domain availability check happens at adopt_csr (which has the
+// handle) and degrades to a null matrix -- so the call-site predicates
+// (cusparse_view_t::has_sharded_*) still see one boolean.
 bool enabled();
 // Per-arm knobs, read ONCE at cusparse_view construction and cached there
 // (cusparse_view_t::has_sharded_spmv/has_sharded_spmm are the call-site
@@ -53,8 +56,14 @@ using matrix_ptr = std::unique_ptr<matrix, matrix_deleter>;
 // Adopt a device CSR at its CURRENT addresses (call after any in-place value
 // scaling has produced the operator actually consumed; per-shard plans are
 // built lazily on first spmv and remain valid under in-place value updates).
-// SYNCHRONOUS. Returns nullptr when the backend is disabled.
-matrix_ptr adopt_csr(std::int64_t rows,
+// SYNCHRONOUS. Returns nullptr when the backend is disabled or fewer than 2
+// locality domains are available. The locality-domain place group is a
+// device-level resource shared across solves; the handle keeps it alive
+// through its raft custom_resource slot (each adopted matrix also holds a
+// reference), so it is torn down when the last owner dies rather than living
+// as a process static.
+matrix_ptr adopt_csr(const raft::handle_t& handle,
+                     std::int64_t rows,
                      std::int64_t cols,
                      const int* d_offsets,
                      const int* d_colinds,

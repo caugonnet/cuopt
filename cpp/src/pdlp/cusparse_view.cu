@@ -1309,7 +1309,7 @@ void cusparse_view_t<i_t, f_t>::create_sharded_backend()
 {
   if constexpr (std::is_same_v<f_t, double> && std::is_same_v<i_t, int>) {
     if (!sharded_backend::enabled()) { return; }
-    auto adopt = [](cusparseSpMatDescr_t mat) -> sharded_backend::matrix_ptr {
+    auto adopt = [this](cusparseSpMatDescr_t mat) -> sharded_backend::matrix_ptr {
       int64_t rows = 0, cols = 0, nnz = 0;
       void *offsets = nullptr, *colinds = nullptr, *values = nullptr;
       cusparseIndexType_t row_t, col_t;
@@ -1317,7 +1317,8 @@ void cusparse_view_t<i_t, f_t>::create_sharded_backend()
       cudaDataType val_t;
       RAFT_CUSPARSE_TRY(cusparseCsrGet(
         mat, &rows, &cols, &nnz, &offsets, &colinds, &values, &row_t, &col_t, &base, &val_t));
-      return sharded_backend::adopt_csr(rows,
+      return sharded_backend::adopt_csr(*handle_ptr_,
+                                        rows,
                                         cols,
                                         static_cast<const int*>(offsets),
                                         static_cast<const int*>(colinds),
