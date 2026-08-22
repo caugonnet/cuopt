@@ -36,11 +36,12 @@ namespace cuopt::mathematical_optimization::pdlp::sharded_backend {
 // healthy place-group construction; any failure degrades to false). Guards
 // operator adoption; per-arm dispatch uses the two functions below.
 bool enabled();
-// Route the non-batch iteration SpMVs through the sharded backend
-// (CUOPT_SHARDED_SPMV=1).
+// Per-arm knobs, read ONCE at cusparse_view construction and cached there
+// (cusparse_view_t::has_sharded_spmv/has_sharded_spmm are the call-site
+// predicates) — not for per-call dispatch.
+// Non-batch iteration SpMV arm (CUOPT_SHARDED_SPMV=1).
 bool spmv_arm_enabled();
-// Route the batch-PDLP iteration SpMMs through the sharded backend
-// (CUOPT_SHARDED_SPMM=1).
+// Batch-PDLP iteration SpMM arm (CUOPT_SHARDED_SPMM=1).
 bool spmm_arm_enabled();
 
 struct matrix;

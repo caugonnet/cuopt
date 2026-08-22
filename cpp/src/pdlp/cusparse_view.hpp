@@ -309,6 +309,20 @@ class cusparse_view_t {
   void create_sharded_backend();
   sharded_backend::matrix_ptr A_sharded_;
   sharded_backend::matrix_ptr A_T_sharded_;
+  // Single-predicate guards for the sharded arms: operators adopted AND the
+  // arm's env knob was on when the view was constructed. The knobs are read
+  // once in create_sharded_backend() and cached below — call sites test one
+  // of these instead of re-chaining adoption + arm checks per call.
+  bool has_sharded_spmv() const
+  {
+    return A_sharded_ != nullptr && A_T_sharded_ != nullptr && sharded_spmv_arm_;
+  }
+  bool has_sharded_spmm() const
+  {
+    return A_sharded_ != nullptr && A_T_sharded_ != nullptr && sharded_spmm_arm_;
+  }
+  bool sharded_spmv_arm_{false};
+  bool sharded_spmm_arm_{false};
 };
 
 // Mixed precision SpMV: FP32 matrix with FP64 vectors and FP64 compute type

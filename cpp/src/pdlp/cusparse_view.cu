@@ -1325,6 +1325,10 @@ void cusparse_view_t<i_t, f_t>::create_sharded_backend()
     };
     A_sharded_   = adopt(A);
     A_T_sharded_ = adopt(A_T);
+    // Read the per-arm env knobs once here; has_sharded_spmv()/has_sharded_spmm()
+    // test these cached bools, so no call site consults the environment again.
+    sharded_spmv_arm_ = sharded_backend::spmv_arm_enabled();
+    sharded_spmm_arm_ = sharded_backend::spmm_arm_enabled();
   }
 }
 
