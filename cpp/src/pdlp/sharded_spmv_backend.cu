@@ -85,25 +85,10 @@ bool enabled() { return spmv_arm_enabled() || spmm_arm_enabled(); }
 
 struct matrix {
   shx::sharded_csr<double> A;
-  // Fork/join events bridging the caller's stream and the shard streams.
-  cudaEvent_t fork = nullptr;
-  std::vector<cudaEvent_t> join;
 
   explicit matrix(shx::sharded_csr<double>&& a)
       : A(std::move(a))
   {
-    cudaEventCreateWithFlags(&fork, cudaEventDisableTiming);
-    join.resize(A.num_shards());
-    for (auto& e : join) {
-      cudaEventCreateWithFlags(&e, cudaEventDisableTiming);
-    }
-  }
-  ~matrix()
-  {
-    cudaEventDestroy(fork);
-    for (auto& e : join) {
-      cudaEventDestroy(e);
-    }
   }
 };
 
@@ -161,19 +146,11 @@ void spmv(matrix& m, const double* d_x, double* d_y, double alpha, double beta, 
 
   auto y_view = make_row_view(m, d_y, 1);
 
-  // Fork: shard streams wait on the caller's stream.
-  cudaEventRecord(m.fork, stream);
-  for (size_t i = 0; i < m.A.num_shards(); i++) {
-    cudaStreamWaitEvent(m.A.shard(i).stream, m.fork, 0);
-  }
-
+  // Fork/join: ordering declarations on the container (pooled events inside
+  // sharded_csr); callers observe one SpMV on `stream`.
+  m.A.fork_from(stream);
   shx::spmv(group, m.A, d_x, y_view, alpha, beta);
-
-  // Join: the caller's stream waits on every shard stream.
-  for (size_t i = 0; i < m.A.num_shards(); i++) {
-    cudaEventRecord(m.join[i], m.A.shard(i).stream);
-    cudaStreamWaitEvent(stream, m.join[i], 0);
-  }
+  m.A.join_into(stream);
 }
 
 void spmm(matrix& m,
@@ -189,18 +166,10 @@ void spmm(matrix& m,
   auto c_view = make_row_view(m, d_C, n_cols);
 
   // Fork/join: same stream semantics as spmv (callers observe one SpMM on
-  // `stream`). Event reuse across calls is safe: calls serialize on `stream`.
-  cudaEventRecord(m.fork, stream);
-  for (size_t i = 0; i < m.A.num_shards(); i++) {
-    cudaStreamWaitEvent(m.A.shard(i).stream, m.fork, 0);
-  }
-
+  // `stream`); calls serialize on `stream`.
+  m.A.fork_from(stream);
   shx::spmm(group, m.A, d_B, c_view, n_cols, alpha, beta);
-
-  for (size_t i = 0; i < m.A.num_shards(); i++) {
-    cudaEventRecord(m.join[i], m.A.shard(i).stream);
-    cudaStreamWaitEvent(stream, m.join[i], 0);
-  }
+  m.A.join_into(stream);
 }
 
 }  // namespace cuopt::mathematical_optimization::pdlp::sharded_backend
