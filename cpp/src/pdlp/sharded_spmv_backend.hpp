@@ -57,11 +57,12 @@ using matrix_ptr = std::unique_ptr<matrix, matrix_deleter>;
 // scaling has produced the operator actually consumed; per-shard plans are
 // built lazily on first spmv and remain valid under in-place value updates).
 // SYNCHRONOUS. Returns nullptr when the backend is disabled or fewer than 2
-// locality domains are available. The locality-domain place group is a
-// device-level resource shared across solves; the handle keeps it alive
-// through its raft custom_resource slot (each adopted matrix also holds a
-// reference), so it is torn down when the last owner dies rather than living
-// as a process static.
+// locality domains are available. The locality-domain place group lives in
+// the handle's raft custom_resource slot -- per handle, like every other
+// raft-managed resource (cublas/cusparse precedent), created lazily at first
+// adoption and shared by everything adopted from that handle. Each adopted
+// matrix also holds a reference, so the group is torn down with its last
+// owner; no process-level state.
 matrix_ptr adopt_csr(const raft::handle_t& handle,
                      std::int64_t rows,
                      std::int64_t cols,

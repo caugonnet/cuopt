@@ -20,7 +20,6 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -32,58 +31,47 @@ using cuda::experimental::places::place_group;
 
 namespace {
 
-// The place group is a DEVICE-level resource scope (green-context stream
-// pools + per-domain memory pools), while cuOpt's resource carrier -- the
-// raft handle -- is per-solve and plural (solver handles, the barrier thread,
-// batch climbers, grpc workers). So the group lives in a per-device registry,
-// and every handle whose solve adopts a matrix holds a keep-alive reference
-// in its raft custom_resource slot: one group per device shared across
-// concurrent solves, owned through the handle like the other library handles
-// (cusparse/cublas precedent), and torn down when the last owner (handle or
-// adopted matrix) dies -- inside main(), before CUDA runtime shutdown, which
-// the previous process-static singleton could not guarantee.
-struct group_ref {  // default-constructible: lives in the handle's custom slot
+// The place group (green-context stream pools + per-domain memory pools)
+// lives in the solve's raft handle, in the same registry as the cublas/
+// cusparse handles: the CUSTOM resource slot (raft::resource::
+// get_custom_resource). raft's model is strictly per-handle resources --
+// nothing is shared across handles, even on one device -- and this follows
+// it: one group per adopting handle, created lazily at first adoption,
+// shared by everything adopted from that handle (A and A_T), kept alive by
+// each adopted matrix, destroyed with its last owner (inside main(), before
+// CUDA runtime shutdown). No process-level state. The accepted cost, same
+// as raft's own duplicated library handles: concurrent solves on one device
+// would each build their own group (pool setup per solve, pools retained
+// per group) -- acceptable for the env-gated arm, revisit with a shared
+// scope only if concurrent same-device solves become a target.
+struct group_slot {  // default-constructible: lives in the handle's CUSTOM slot
+  std::mutex mutex;
   std::shared_ptr<place_group> group;
+  bool probed = false;  // avoid re-probing after a failed construction
 };
 
-std::shared_ptr<place_group> group_for_current_device(const raft::handle_t& handle)
+std::shared_ptr<place_group> group_for(const raft::handle_t& handle)
 {
-  static std::mutex mutex;
-  static std::map<int, std::weak_ptr<place_group>> registry;
-
-  int device = -1;
-  if (cudaGetDevice(&device) != cudaSuccess) { return nullptr; }
-
-  std::shared_ptr<place_group> sp;
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-    auto& weak = registry[device];
-    sp         = weak.lock();
-    if (!sp) {
-      try {
-        sp = std::make_shared<place_group>(place_group::by_locality_domains());
-      } catch (...) {
-        sp = nullptr;
+  auto* slot = raft::resource::get_custom_resource<group_slot>(handle);
+  std::lock_guard<std::mutex> lock(slot->mutex);
+  if (!slot->probed) {
+    slot->probed = true;
+    try {
+      auto g = std::make_shared<place_group>(place_group::by_locality_domains());
+      if (g->size() >= 2) { slot->group = std::move(g); }
+    } catch (...) {
+    }
+    if (!slot->group) {
+      static bool warned = false;
+      if (!warned) {
+        warned = true;
+        std::fprintf(stderr,
+                     "[cuopt sharded backend] < 2 locality domains available; "
+                     "backend disabled\n");
       }
-      if (sp && sp->size() < 2) { sp = nullptr; }
-      if (!sp) {
-        static bool warned = false;
-        if (!warned) {
-          warned = true;
-          std::fprintf(stderr,
-                       "[cuopt sharded backend] < 2 locality domains available "
-                       "on device %d; backend disabled\n",
-                       device);
-        }
-        return nullptr;
-      }
-      weak = sp;
     }
   }
-  // Keep-alive on the handle: the group survives at least as long as the
-  // solve using it (each adopted matrix holds its own reference too).
-  raft::resource::get_custom_resource<group_ref>(handle)->group = sp;
-  return sp;
+  return slot->group;
 }
 
 bool env_enabled(const char* var)
@@ -137,7 +125,7 @@ matrix_ptr adopt_csr(const raft::handle_t& handle,
                      const double* d_values)
 {
   if (!enabled()) { return nullptr; }
-  auto group = group_for_current_device(handle);
+  auto group = group_for(handle);
   if (!group) { return nullptr; }
   auto csr = shx::sharded_csr<double>::from_device(*group, rows, cols, d_offsets, d_colinds, d_values);
   return matrix_ptr(new matrix(std::move(csr), std::move(group)));
