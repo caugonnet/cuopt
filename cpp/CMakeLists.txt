@@ -759,6 +759,7 @@ target_link_libraries(cuopt_objs
         PUBLIC
         CUDA::cublas
         CUDA::cusparse
+        CUDA::cuda_driver
         rmm::rmm
         rapids_logger::rapids_logger
         CCCL::CCCL
@@ -782,6 +783,7 @@ if (BUILD_TESTS)
             PUBLIC
             CUDA::cublas
             CUDA::cusparse
+            CUDA::cuda_driver
             rmm::rmm
             rapids_logger::rapids_logger
             CCCL::CCCL
@@ -841,6 +843,7 @@ target_link_libraries(cuopt
         PUBLIC
         CUDA::cublas
         CUDA::cusparse
+        CUDA::cuda_driver
         rmm::rmm
         rapids_logger::rapids_logger
         CCCL::CCCL

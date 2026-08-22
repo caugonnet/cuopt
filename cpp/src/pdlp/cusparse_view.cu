@@ -1304,6 +1304,35 @@ void cusparse_view_t<i_t, f_t>::redirect_cusparse_csr_structure_pointers(
   }
 }
 
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::create_sharded_backend()
+{
+  if constexpr (std::is_same_v<f_t, double> && std::is_same_v<i_t, int>) {
+    if (!sharded_backend::enabled()) { return; }
+    auto adopt = [this](cusparseSpMatDescr_t mat) -> sharded_backend::matrix_ptr {
+      int64_t rows = 0, cols = 0, nnz = 0;
+      void *offsets = nullptr, *colinds = nullptr, *values = nullptr;
+      cusparseIndexType_t row_t, col_t;
+      cusparseIndexBase_t base;
+      cudaDataType val_t;
+      RAFT_CUSPARSE_TRY(cusparseCsrGet(
+        mat, &rows, &cols, &nnz, &offsets, &colinds, &values, &row_t, &col_t, &base, &val_t));
+      return sharded_backend::adopt_csr(*handle_ptr_,
+                                        rows,
+                                        cols,
+                                        static_cast<const int*>(offsets),
+                                        static_cast<const int*>(colinds),
+                                        static_cast<const double*>(values));
+    };
+    A_sharded_   = adopt(A);
+    A_T_sharded_ = adopt(A_T);
+    // Read the per-arm env knobs once here; has_sharded_spmv()/has_sharded_spmm()
+    // test these cached bools, so no call site consults the environment again.
+    sharded_spmv_arm_ = sharded_backend::spmv_arm_enabled();
+    sharded_spmm_arm_ = sharded_backend::spmm_arm_enabled();
+  }
+}
+
 // Mixed precision SpMV implementation: FP32 matrix with FP64 vectors and FP64 compute type
 size_t mixed_precision_spmv_buffersize(cusparseHandle_t handle,
                                        cusparseOperation_t opA,
@@ -1373,6 +1402,12 @@ bool is_cusparse_runtime_mixed_precision_supported()
 bool is_cusparse_runtime_spmvop_supported()
 {
 #if CUOPT_CUSPARSE_VER_12_8_UP
+  // Debug/diagnostic escape hatch: force the plain-SpMV fallback path.
+  static const bool disabled = [] {
+    const char* e = std::getenv("CUOPT_DISABLE_SPMVOP");
+    return e != nullptr && e[0] == '1';
+  }();
+  if (disabled) { return false; }
   // Probe the runtimme to ensure cusparseSpMVOp is supported
   static const bool supported =
     dynamic_load_runtime::function<cusparseSpMVOp_sig>("cusparseSpMVOp").has_value();

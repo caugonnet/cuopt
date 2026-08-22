@@ -42,6 +42,130 @@
 
 namespace cuopt::mathematical_optimization::pdlp {
 
+namespace {
+
+// Query a dense-matrix descriptor at call time (the batch descriptors are
+// rebuilt on climber-count changes, so the sharded batch arm reads pointers
+// and the current batch size from the descriptor rather than caching them).
+struct dn_mat_info_t {
+  int64_t rows{}, cols{}, ld{};
+  void* values{};
+  cusparseOrder_t order{};
+};
+
+inline dn_mat_info_t get_dn_mat_info(cusparseDnMatDescr_t descr)
+{
+  dn_mat_info_t m;
+  cudaDataType t;
+  RAFT_CUSPARSE_TRY(
+    cusparseDnMatGet(descr, &m.rows, &m.cols, &m.ld, &m.values, &t, &m.order));
+  return m;
+}
+
+// CUOPT_SHARDED_SPMM_VERIFY=1: after the stock batch SpMM has produced C, keep
+// a host snapshot, re-run the same product through the sharded arm into the
+// same buffer, and byte-compare. Runs on the live batch iterates (whatever
+// their values), so it verifies the in-solver wiring bitwise per call.
+inline bool sharded_spmm_verify_enabled()
+{
+  static const bool on = [] {
+    const char* e = std::getenv("CUOPT_SHARDED_SPMM_VERIFY");
+    return e != nullptr && e[0] == '1';
+  }();
+  return on;
+}
+
+inline void verify_sharded_spmm(const char* what,
+                                sharded_backend::matrix& A,
+                                const dn_mat_info_t& b,
+                                const dn_mat_info_t& c,
+                                cudaStream_t stream)
+{
+  static int reports = 0;
+  if (reports >= 16) { return; }
+  // Under graph capture kernels are recorded, not executed: a snapshot here
+  // would read stale memory (and our sync invalidates the capture, which the
+  // manual-graph wrapper recovers by re-running the work eagerly -- the eager
+  // pass is where the real comparison happens). Skip the capture pass.
+  cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
+  cudaStreamIsCapturing(stream, &cap);
+  if (cap != cudaStreamCaptureStatusNone) { return; }
+  const size_t n = static_cast<size_t>(c.rows) * static_cast<size_t>(c.cols);
+  std::vector<double> stock(n), sharded(n);
+  RAFT_CUDA_TRY(cudaMemcpyAsync(
+    stock.data(), c.values, n * sizeof(double), cudaMemcpyDeviceToHost, stream));
+  RAFT_CUDA_TRY(cudaStreamSynchronize(stream));
+  sharded_backend::spmm(
+    A, static_cast<const double*>(b.values), static_cast<double*>(c.values), c.cols, 1.0, 0.0,
+    stream);
+  RAFT_CUDA_TRY(cudaMemcpyAsync(
+    sharded.data(), c.values, n * sizeof(double), cudaMemcpyDeviceToHost, stream));
+  RAFT_CUDA_TRY(cudaStreamSynchronize(stream));
+  const bool same = std::memcmp(stock.data(), sharded.data(), n * sizeof(double)) == 0;
+  size_t diffs = 0;
+  if (!same) {
+    for (size_t i = 0; i < n; ++i) {
+      if (std::memcmp(&stock[i], &sharded[i], sizeof(double)) != 0) { ++diffs; }
+    }
+  }
+  std::fprintf(stderr,
+               "[sharded spmm verify] %s n=%zu (rows=%lld cols=%lld): %s (%zu diffs)\n",
+               what, n, (long long)c.rows, (long long)c.cols,
+               same ? "BITWISE MATCH" : "MISMATCH", diffs);
+  ++reports;
+}
+
+// Single entry point for the sharded batch-SpMM arm: call sites test
+// cusparse_view_t::has_sharded_spmm() and make this one call. Normal mode
+// routes C = A @ B through the sharded backend. Verify mode
+// (CUOPT_SHARDED_SPMM_VERIFY=1) instead runs the stock cuSPARSE product
+// exactly as the default path would (same alg/buffer/scalars) and then
+// byte-compares the sharded arm against it (verify_sharded_spmm above) —
+// the verify routing lives here so the call sites carry no mirror-image
+// branches.
+inline void sharded_spmm_dispatch(const char* what,
+                                  cusparseHandle_t handle,
+                                  sharded_backend::matrix& A,
+                                  cusparseSpMatDescr_t A_stock,
+                                  cusparseDnMatDescr_t B_descr,
+                                  cusparseDnMatDescr_t C_descr,
+                                  const double* d_one,
+                                  const double* d_zero,
+                                  double* stock_buffer,
+                                  cudaStream_t stream)
+{
+  if (!sharded_spmm_verify_enabled()) {
+    const auto b = get_dn_mat_info(B_descr);
+    const auto c = get_dn_mat_info(C_descr);
+    cuopt_assert(b.order == CUSPARSE_ORDER_ROW && c.order == CUSPARSE_ORDER_ROW &&
+                   b.ld == b.cols && c.ld == c.cols && b.cols == c.cols,
+                 "sharded batch SpMM expects row-major ld==batch descriptors");
+    sharded_backend::spmm(A,
+                          static_cast<const double*>(b.values),
+                          static_cast<double*>(c.values),
+                          b.cols,
+                          1.0,
+                          0.0,
+                          stream);
+    return;
+  }
+  RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmm(
+    handle,
+    CUSPARSE_OPERATION_NON_TRANSPOSE,
+    CUSPARSE_OPERATION_NON_TRANSPOSE,
+    d_one,
+    A_stock,
+    B_descr,
+    d_zero,
+    C_descr,
+    (deterministic_batch_pdlp) ? CUSPARSE_SPMM_CSR_ALG3 : CUSPARSE_SPMM_CSR_ALG2,
+    stock_buffer,
+    stream));
+  verify_sharded_spmm(what, A, get_dn_mat_info(B_descr), get_dn_mat_info(C_descr), stream);
+}
+
+}  // namespace
+
 template <typename i_t, typename f_t>
 pdhg_solver_t<i_t, f_t>::pdhg_solver_t(
   raft::handle_t const* handle_ptr,
@@ -399,7 +523,15 @@ void pdhg_solver_t<i_t, f_t>::compute_next_dual_solution(rmm::device_uvector<f_t
 
   // K(x'+delta_x)
   if constexpr (std::is_same_v<f_t, double>) {
-    if (cusparse_view_.mixed_precision_enabled_) {
+    // Locality-domain sharded backend (feasibility): see compute_At_y.
+    if (!batch_mode_ && cusparse_view_.has_sharded_spmv()) {
+      sharded_backend::spmv(*cusparse_view_.A_sharded_,
+                            tmp_primal_.data(),
+                            current_saddle_point_state_.get_dual_gradient().data(),
+                            1.0,
+                            0.0,
+                            stream_view_.value());
+    } else if (cusparse_view_.mixed_precision_enabled_) {
       mixed_precision_spmv(handle_ptr_->get_cusparse_handle(),
                            CUSPARSE_OPERATION_NON_TRANSPOSE,
                            reusable_device_scalar_value_1_.data(),
@@ -412,7 +544,11 @@ void pdhg_solver_t<i_t, f_t>::compute_next_dual_solution(rmm::device_uvector<f_t
                            stream_view_);
     }
   }
-  if (!cusparse_view_.mixed_precision_enabled_) {
+  bool sharded_handled = false;
+  if constexpr (std::is_same_v<f_t, double>) {
+    sharded_handled = !batch_mode_ && cusparse_view_.has_sharded_spmv();
+  }
+  if (!cusparse_view_.mixed_precision_enabled_ && !sharded_handled) {
     RAFT_CUSPARSE_TRY(
       raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
@@ -517,6 +653,17 @@ void pdhg_solver_t<i_t, f_t>::compute_At_y()
 
   if (!batch_mode_) {
     if constexpr (std::is_same_v<f_t, double>) {
+      // Locality-domain sharded backend (feasibility): same dispatch shape as
+      // the multi-GPU engine above; one confined cuSPARSE call per domain.
+      if (cusparse_view_.has_sharded_spmv()) {
+        sharded_backend::spmv(*cusparse_view_.A_T_sharded_,
+                              current_saddle_point_state_.get_dual_solution().data(),
+                              current_saddle_point_state_.get_current_AtY().data(),
+                              1.0,
+                              0.0,
+                              stream_view_.value());
+        return;
+      }
       if (cusparse_view_.mixed_precision_enabled_) {
         mixed_precision_spmv(handle_ptr_->get_cusparse_handle(),
                              CUSPARSE_OPERATION_NON_TRANSPOSE,
@@ -545,6 +692,26 @@ void pdhg_solver_t<i_t, f_t>::compute_At_y()
                                            stream_view_));
     }
   } else {
+    // Locality-domain sharded batch arm (gate-2b follow-up;
+    // CUOPT_SHARDED_SPMM=1): one confined CSR_ALG3 SpMM per domain over
+    // A_T's row split; the row-major batch layout makes each domain's output
+    // block a contiguous range of the existing buffer, B is read whole (the
+    // measured plain-shared-operand configuration).
+    if constexpr (std::is_same_v<f_t, double>) {
+      if (cusparse_view_.has_sharded_spmm()) {
+        sharded_spmm_dispatch("A_T@Ys",
+                              handle_ptr_->get_cusparse_handle(),
+                              *cusparse_view_.A_T_sharded_,
+                              cusparse_view_.A_T,
+                              cusparse_view_.batch_dual_solutions,
+                              cusparse_view_.batch_current_AtYs,
+                              reusable_device_scalar_value_1_.data(),
+                              reusable_device_scalar_value_0_.data(),
+                              (double*)cusparse_view_.buffer_transpose_batch_row_row_.data(),
+                              stream_view_.value());
+        return;
+      }
+    }
     RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmm(
       handle_ptr_->get_cusparse_handle(),
       CUSPARSE_OPERATION_NON_TRANSPOSE,
@@ -575,6 +742,16 @@ void pdhg_solver_t<i_t, f_t>::compute_A_x()
 
   if (!batch_mode_) {
     if constexpr (std::is_same_v<f_t, double>) {
+      // Locality-domain sharded backend (feasibility): see compute_At_y.
+      if (cusparse_view_.has_sharded_spmv()) {
+        sharded_backend::spmv(*cusparse_view_.A_sharded_,
+                              get_reflected_primal().data(),
+                              current_saddle_point_state_.get_dual_gradient().data(),
+                              1.0,
+                              0.0,
+                              stream_view_.value());
+        return;
+      }
       if (cusparse_view_.mixed_precision_enabled_) {
         mixed_precision_spmv(handle_ptr_->get_cusparse_handle(),
                              CUSPARSE_OPERATION_NON_TRANSPOSE,
@@ -603,6 +780,22 @@ void pdhg_solver_t<i_t, f_t>::compute_A_x()
                                            stream_view_));
     }
   } else {
+    // Locality-domain sharded batch arm: see compute_At_y.
+    if constexpr (std::is_same_v<f_t, double>) {
+      if (cusparse_view_.has_sharded_spmm()) {
+        sharded_spmm_dispatch("A@Xs",
+                              handle_ptr_->get_cusparse_handle(),
+                              *cusparse_view_.A_sharded_,
+                              cusparse_view_.A,
+                              cusparse_view_.batch_reflected_primal_solutions,
+                              cusparse_view_.batch_dual_gradients,
+                              reusable_device_scalar_value_1_.data(),
+                              reusable_device_scalar_value_0_.data(),
+                              (double*)cusparse_view_.buffer_non_transpose_batch_row_row_.data(),
+                              stream_view_.value());
+        return;
+      }
+    }
     RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmm(
       handle_ptr_->get_cusparse_handle(),
       CUSPARSE_OPERATION_NON_TRANSPOSE,
