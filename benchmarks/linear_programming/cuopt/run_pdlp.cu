@@ -77,6 +77,11 @@ static void parse_arguments(argparse::ArgumentParser& program)
 
   program.add_argument("--solution-path").help("Path where solution file will be generated");
 
+  program.add_argument("--batch")
+    .help("Batch PDLP: solve the instance as a fixed batch of N identical climbers (0 = off)")
+    .default_value(0)
+    .scan<'i', int>();
+
   program.add_argument("--pdlp-precision")
     .help(
       "PDLP precision mode. default: native type, single: FP32 internally, "
@@ -158,9 +163,21 @@ static int run_solver(const argparse::ArgumentParser& program, const raft::handl
 
   // Solve LP problem
   bool problem_checking = true;
-  cuopt::mathematical_optimization::optimization_problem_solution_t<int, double> solution =
-    cuopt::mathematical_optimization::solve_lp(
+  const int batch_size  = program.get<int>("--batch");
+  cuopt::mathematical_optimization::optimization_problem_solution_t<int, double> solution = [&] {
+    if (batch_size > 1) {
+      // Fixed-batch PDLP: N identical climbers over one matrix (SpMM path).
+      settings.fixed_batch_size                    = batch_size;
+      settings.generate_batch_primal_dual_solution = true;
+      auto gpu_op =
+        cuopt::mathematical_optimization::mps_data_model_to_optimization_problem<int, double>(
+          &handle_, op_problem);
+      return cuopt::mathematical_optimization::solve_lp(
+        gpu_op, settings, false, use_pdlp_solver_mode, true);
+    }
+    return cuopt::mathematical_optimization::solve_lp(
       &handle_, op_problem, settings, problem_checking, use_pdlp_solver_mode);
+  }();
 
   // Write solution to file if requested
   if (program.is_used("--solution-path"))
