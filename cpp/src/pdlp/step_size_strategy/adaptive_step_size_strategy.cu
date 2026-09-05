@@ -8,6 +8,7 @@
 #include <cuopt/mathematical_optimization/pdlp/pdlp_hyper_params.cuh>
 
 #include <pdlp/pdlp_climber_strategy.hpp>
+#include <pdlp/sharded_shim.hpp>
 #include <pdlp/pdlp_constants.hpp>
 #include <pdlp/step_size_strategy/adaptive_step_size_strategy.hpp>
 #include <pdlp/swap_and_resize_helper.cuh>
@@ -411,7 +412,7 @@ void adaptive_step_size_strategy_t<i_t, f_t>::compute_interaction_and_movement(
   // First compute Ay' to be reused as Ay in next PDHG iteration (if found step size if valid)
   if (!batch_mode_) {
     RAFT_CUSPARSE_TRY(
-      raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+      cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          reusable_device_scalar_value_1_.data(),  // alpha
                                          cusparse_view.A_T,
@@ -424,7 +425,7 @@ void adaptive_step_size_strategy_t<i_t, f_t>::compute_interaction_and_movement(
   } else {
     // TODO later batch mode: handle if not all restart
     RAFT_CUSPARSE_TRY(
-      raft::sparse::detail::cusparsespmm(handle_ptr_->get_cusparse_handle(),
+      cuopt::sharded_shim::spmm(handle_ptr_->get_cusparse_handle(),
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          reusable_device_scalar_value_1_.data(),

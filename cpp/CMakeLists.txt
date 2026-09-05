@@ -631,6 +631,19 @@ if (NOT SKIP_GRPC_BUILD)
             APPEND PROPERTY COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CXX>:-fvisibility=default>")
 endif (NOT SKIP_GRPC_BUILD)
 
+# PROTOTYPE: locality-sharded sparse-product shim. Point at a CCCL checkout
+# carrying the cudax sharded tree to enable the sharded path (the shim's TU
+# is the only one that sees those headers; everything else keeps the RAPIDS
+# CCCL pin). Without it the shim compiles to pure cuSPARSE forwarders.
+set(CUOPT_SHARDED_CCCL_DIR "" CACHE PATH
+    "CCCL checkout providing <cuda/experimental/sharded.cuh>; enables the sharded SpMV/SpMM shim path")
+if(CUOPT_SHARDED_CCCL_DIR)
+  set_source_files_properties(src/pdlp/sharded_shim.cu PROPERTIES
+    COMPILE_DEFINITIONS CUOPT_HAS_SHARDED_CCCL
+    INCLUDE_DIRECTORIES
+    "${CUOPT_SHARDED_CCCL_DIR}/cudax/include;${CUOPT_SHARDED_CCCL_DIR}/libcudacxx/include;${CUOPT_SHARDED_CCCL_DIR}/cub;${CUOPT_SHARDED_CCCL_DIR}/thrust")
+endif()
+
 add_library(cuopt_objs OBJECT
         ${CUOPT_SRC_FILES}
 )

@@ -9,6 +9,7 @@
 
 #include <cuopt/mathematical_optimization/pdlp/pdlp_hyper_params.cuh>
 #include <pdlp/distributed_pdlp/multi_gpu_engine.hpp>
+#include <pdlp/sharded_shim.hpp>
 #include <pdlp/pdlp.cuh>
 #include <pdlp/pdlp_constants.hpp>
 #include <pdlp/restart_strategy/pdlp_restart_strategy.cuh>
@@ -2265,7 +2266,7 @@ void pdlp_restart_strategy_t<i_t, f_t>::compute_primal_gradient(
              primal_size_h_,
              stream_view_);
 
-  RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+  RAFT_CUSPARSE_TRY(cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                                        CUSPARSE_OPERATION_NON_TRANSPOSE,
                                                        reusable_device_scalar_value_neg_1_.data(),
                                                        cusparse_view.A_T,
@@ -2333,7 +2334,7 @@ void pdlp_restart_strategy_t<i_t, f_t>::compute_dual_gradient(
 
   // gradient constains primal_product
   RAFT_CUSPARSE_TRY(
-    raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+    cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                        CUSPARSE_OPERATION_NON_TRANSPOSE,
                                        reusable_device_scalar_value_1_.data(),
                                        cusparse_view.A,
@@ -2390,7 +2391,7 @@ void pdlp_restart_strategy_t<i_t, f_t>::compute_lagrangian_value(
                                                   stream_view_));
 
   // third term, let beta be 0 to not add what is in tmp_primal, compute it and compute dot
-  RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+  RAFT_CUSPARSE_TRY(cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                                        CUSPARSE_OPERATION_NON_TRANSPOSE,
                                                        reusable_device_scalar_value_1_.data(),
                                                        cusparse_view.A_T,

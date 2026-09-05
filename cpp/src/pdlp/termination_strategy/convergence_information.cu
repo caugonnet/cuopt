@@ -6,6 +6,7 @@
 /* clang-format on */
 
 #include <pdlp/distributed_pdlp/multi_gpu_engine.hpp>
+#include <pdlp/sharded_shim.hpp>
 #include <pdlp/pdlp.cuh>
 #include <pdlp/pdlp_climber_strategy.hpp>
 #include <pdlp/pdlp_constants.hpp>
@@ -716,7 +717,7 @@ void convergence_information_t<i_t, f_t>::compute_primal_residual(
   // primal_product
   if (!batch_mode_) {
     RAFT_CUSPARSE_TRY(
-      raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+      cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          reusable_device_scalar_value_1_.data(),
                                          cusparse_view.A,
@@ -728,7 +729,7 @@ void convergence_information_t<i_t, f_t>::compute_primal_residual(
                                          stream_view_));
   } else {
     RAFT_CUSPARSE_TRY(
-      raft::sparse::detail::cusparsespmm(handle_ptr_->get_cusparse_handle(),
+      cuopt::sharded_shim::spmm(handle_ptr_->get_cusparse_handle(),
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          reusable_device_scalar_value_1_.data(),
@@ -878,7 +879,7 @@ void convergence_information_t<i_t, f_t>::compute_dual_residual(
 
   if (!batch_mode_) {
     RAFT_CUSPARSE_TRY(
-      raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+      cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          reusable_device_scalar_value_1_.data(),
                                          cusparse_view.A_T,
@@ -890,7 +891,7 @@ void convergence_information_t<i_t, f_t>::compute_dual_residual(
                                          stream_view_));
   } else {
     RAFT_CUSPARSE_TRY(
-      raft::sparse::detail::cusparsespmm(handle_ptr_->get_cusparse_handle(),
+      cuopt::sharded_shim::spmm(handle_ptr_->get_cusparse_handle(),
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          reusable_device_scalar_value_1_.data(),

@@ -6,6 +6,7 @@
 /* clang-format on */
 
 #include <pdlp/cusparse_view.hpp>
+#include <pdlp/sharded_shim.hpp>
 #include <pdlp/optimal_batch_size_handler/optimal_batch_size_handler.hpp>
 #include <pdlp/pdlp_constants.hpp>
 
@@ -117,7 +118,7 @@ struct SpMM_benchmarks_context_t {
   void launch()
   {
     auto stream_view = handle_ptr->get_stream();
-    RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmm(
+    RAFT_CUSPARSE_TRY(cuopt::sharded_shim::spmm(
       handle_ptr->get_cusparse_handle(),
       CUSPARSE_OPERATION_NON_TRANSPOSE,
       CUSPARSE_OPERATION_NON_TRANSPOSE,
@@ -130,7 +131,7 @@ struct SpMM_benchmarks_context_t {
       (f_t*)buffer_non_transpose_batch.data(),
       stream_view));
 
-    RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmm(
+    RAFT_CUSPARSE_TRY(cuopt::sharded_shim::spmm(
       handle_ptr->get_cusparse_handle(),
       CUSPARSE_OPERATION_NON_TRANSPOSE,
       CUSPARSE_OPERATION_NON_TRANSPOSE,

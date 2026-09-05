@@ -5,6 +5,7 @@
  */
 /* clang-format on */
 #include <pdlp/distributed_pdlp/multi_gpu_engine.hpp>
+#include <pdlp/sharded_shim.hpp>
 #include <pdlp/pdhg.hpp>
 #include <pdlp/pdlp.cuh>
 #include <pdlp/pdlp_climber_strategy.hpp>
@@ -414,7 +415,7 @@ void pdhg_solver_t<i_t, f_t>::compute_next_dual_solution(rmm::device_uvector<f_t
   }
   if (!cusparse_view_.mixed_precision_enabled_) {
     RAFT_CUSPARSE_TRY(
-      raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+      cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          reusable_device_scalar_value_1_.data(),
                                          cusparse_view_.A,
@@ -462,7 +463,7 @@ void pdhg_solver_t<i_t, f_t>::spmvop_At_y()
     return;
   }
 #endif
-  RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+  RAFT_CUSPARSE_TRY(cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                                        CUSPARSE_OPERATION_NON_TRANSPOSE,
                                                        reusable_device_scalar_value_1_.data(),
                                                        cusparse_view_.A_T,
@@ -491,7 +492,7 @@ void pdhg_solver_t<i_t, f_t>::spmvop_A_x()
   }
 #endif
   RAFT_CUSPARSE_TRY(
-    raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+    cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                        CUSPARSE_OPERATION_NON_TRANSPOSE,
                                        reusable_device_scalar_value_1_.data(),
                                        cusparse_view_.A,
@@ -533,7 +534,7 @@ void pdhg_solver_t<i_t, f_t>::compute_At_y()
       }
     } else {
       RAFT_CUSPARSE_TRY(
-        raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+        cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                            CUSPARSE_OPERATION_NON_TRANSPOSE,
                                            reusable_device_scalar_value_1_.data(),
                                            cusparse_view_.A_T,
@@ -545,7 +546,7 @@ void pdhg_solver_t<i_t, f_t>::compute_At_y()
                                            stream_view_));
     }
   } else {
-    RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmm(
+    RAFT_CUSPARSE_TRY(cuopt::sharded_shim::spmm(
       handle_ptr_->get_cusparse_handle(),
       CUSPARSE_OPERATION_NON_TRANSPOSE,
       CUSPARSE_OPERATION_NON_TRANSPOSE,
@@ -591,7 +592,7 @@ void pdhg_solver_t<i_t, f_t>::compute_A_x()
       }
     } else {
       RAFT_CUSPARSE_TRY(
-        raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+        cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                            CUSPARSE_OPERATION_NON_TRANSPOSE,
                                            reusable_device_scalar_value_1_.data(),
                                            cusparse_view_.A,
@@ -603,7 +604,7 @@ void pdhg_solver_t<i_t, f_t>::compute_A_x()
                                            stream_view_));
     }
   } else {
-    RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmm(
+    RAFT_CUSPARSE_TRY(cuopt::sharded_shim::spmm(
       handle_ptr_->get_cusparse_handle(),
       CUSPARSE_OPERATION_NON_TRANSPOSE,
       CUSPARSE_OPERATION_NON_TRANSPOSE,
@@ -625,7 +626,7 @@ template <typename i_t, typename f_t>
 void pdhg_solver_t<i_t, f_t>::spmv_At_into(cusparseDnVecDescr_t in_desc,
                                            cusparseDnVecDescr_t out_desc)
 {
-  RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+  RAFT_CUSPARSE_TRY(cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                                        CUSPARSE_OPERATION_NON_TRANSPOSE,
                                                        reusable_device_scalar_value_1_.data(),
                                                        cusparse_view_.A_T,
@@ -643,7 +644,7 @@ void pdhg_solver_t<i_t, f_t>::spmv_A_into(cusparseDnVecDescr_t in_desc,
                                           cusparseDnVecDescr_t out_desc)
 {
   RAFT_CUSPARSE_TRY(
-    raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+    cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                        CUSPARSE_OPERATION_NON_TRANSPOSE,
                                        reusable_device_scalar_value_1_.data(),
                                        cusparse_view_.A,

@@ -6,6 +6,7 @@
 /* clang-format on */
 
 #include <pdlp/initial_scaling_strategy/initial_scaling.cuh>
+#include <pdlp/sharded_shim.hpp>
 #include <pdlp/pdlp_constants.hpp>
 #include <pdlp/restart_strategy/pdlp_restart_strategy.cuh>
 #include <pdlp/termination_strategy/infeasibility_information.hpp>
@@ -315,7 +316,7 @@ void infeasibility_information_t<i_t, f_t>::compute_infeasibility_information(
     printf("dual_ray_inf_norm=%lf\n", dual_ray_inf_norm_.element(0, stream_view_));
 #endif
 
-    RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmm(
+    RAFT_CUSPARSE_TRY(cuopt::sharded_shim::spmm(
       handle_ptr_->get_cusparse_handle(),
       CUSPARSE_OPERATION_NON_TRANSPOSE,
       CUSPARSE_OPERATION_NON_TRANSPOSE,
@@ -328,7 +329,7 @@ void infeasibility_information_t<i_t, f_t>::compute_infeasibility_information(
       (f_t*)scaled_cusparse_view_.buffer_non_transpose_batch.data(),
       stream_view_));
     RAFT_CUSPARSE_TRY(
-      raft::sparse::detail::cusparsespmm(handle_ptr_->get_cusparse_handle(),
+      cuopt::sharded_shim::spmm(handle_ptr_->get_cusparse_handle(),
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          CUSPARSE_OPERATION_NON_TRANSPOSE,
                                          reusable_device_scalar_value_1_.data(),
@@ -548,7 +549,7 @@ void infeasibility_information_t<i_t, f_t>::compute_homogenous_primal_residual(
   cusparse_view_t<i_t, f_t>& cusparse_view, rmm::device_uvector<f_t>& tmp_dual)
 {
   RAFT_CUSPARSE_TRY(
-    raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+    cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                        CUSPARSE_OPERATION_NON_TRANSPOSE,
                                        reusable_device_scalar_value_1_.data(),
                                        cusparse_view.A,
@@ -618,7 +619,7 @@ void infeasibility_information_t<i_t, f_t>::compute_homogenous_dual_residual(
 
   // need to recompute the primal gradient since c is the all zero vector in the homogenous case
   // this means that the primal gradient is computed as -A^T*y
-  RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+  RAFT_CUSPARSE_TRY(cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                                        CUSPARSE_OPERATION_NON_TRANSPOSE,
                                                        reusable_device_scalar_value_neg_1_.data(),
                                                        cusparse_view.A_T,

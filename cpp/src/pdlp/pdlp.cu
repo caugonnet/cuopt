@@ -11,6 +11,7 @@
 #include <cuopt/mathematical_optimization/solver_settings.hpp>
 
 #include <pdlp/cusparse_view.hpp>
+#include <pdlp/sharded_shim.hpp>
 #include <pdlp/distributed_pdlp/distributed_utils.hpp>
 #include <pdlp/distributed_pdlp/partitioner.hpp>
 #include <pdlp/pdlp.cuh>
@@ -3386,7 +3387,7 @@ void pdlp_solver_t<i_t, f_t>::compute_initial_step_size()
 
       // A_t_q = A_t @ d_q
       RAFT_CUSPARSE_TRY(
-        raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+        cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                            CUSPARSE_OPERATION_NON_TRANSPOSE,
                                            reusable_device_scalar_value_1_.data(),
                                            cusparse_view_.A_T,
@@ -3399,7 +3400,7 @@ void pdlp_solver_t<i_t, f_t>::compute_initial_step_size()
 
       // z = A @ A_t_q
       RAFT_CUSPARSE_TRY(
-        raft::sparse::detail::cusparsespmv(handle_ptr_->get_cusparse_handle(),
+        cuopt::sharded_shim::spmv(handle_ptr_->get_cusparse_handle(),
                                            CUSPARSE_OPERATION_NON_TRANSPOSE,
                                            reusable_device_scalar_value_1_.data(),  // 1
                                            cusparse_view_.A,
