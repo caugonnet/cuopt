@@ -18,9 +18,11 @@
 #include <argparse/argparse.hpp>
 
 #include <cmath>
+#include <iomanip>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <rmm/mr/pool_memory_resource.hpp>
 
@@ -178,6 +180,35 @@ static int run_solver(const argparse::ArgumentParser& program, const raft::handl
     return cuopt::mathematical_optimization::solve_lp(
       &handle_, op_problem, settings, problem_checking, use_pdlp_solver_mode);
   }();
+
+  // Batch solutions are per-climber; the summary line above prints none of them.
+  if (batch_size > 1) {
+    for (int i = 0; i < batch_size; ++i) {
+      std::cout << "Climber " << i << " objective: " << std::setprecision(10)
+                << solution.get_objective_value(i) << std::endl;
+    }
+    for (int i = 0; i < batch_size; ++i) {
+      const auto& info = solution.get_additional_termination_information(i);
+      std::cout << "Climber " << i << " residuals: primal=" << std::setprecision(17)
+                << info.l2_primal_residual << " dual=" << info.l2_dual_residual
+                << " gap=" << info.gap << " steps=" << info.number_of_steps_taken << std::endl;
+    }
+    // Route-comparison checksum: the batched primal solution, climber-major.
+    const auto& primal = solution.get_primal_solution();
+    std::vector<double> h(primal.size());
+    RAFT_CUDA_TRY(cudaMemcpy(
+      h.data(), primal.data(), primal.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    const size_t per_climber = h.size() / batch_size;
+    for (int i = 0; i < batch_size; ++i) {
+      long double s = 0.0L, a = 0.0L;
+      for (size_t j = i * per_climber; j < (i + 1) * per_climber; ++j) {
+        s += h[j];
+        a += std::abs(h[j]);
+      }
+      std::cout << "Climber " << i << " primal checksum: sum=" << std::setprecision(17)
+                << static_cast<double>(s) << " l1=" << static_cast<double>(a) << std::endl;
+    }
+  }
 
   // Write solution to file if requested
   if (program.is_used("--solution-path"))
