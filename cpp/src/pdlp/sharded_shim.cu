@@ -20,6 +20,7 @@
 #include <cuda/experimental/__sharded/sparse.cuh>
 #include <cuda/experimental/sharded.cuh>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -34,11 +35,28 @@ using cuda::experimental::places::place_group;
 
 namespace {
 
+// Coverage counters: how many calls the shim served on the sharded path vs
+// forwarded to stock cuSPARSE. Printed at exit when logging is on (plain
+// fprintf, no CUDA — safe during static destruction).
+std::atomic<uint64_t> n_spmv_served{0}, n_spmv_forwarded{0};
+std::atomic<uint64_t> n_spmm_served{0}, n_spmm_forwarded{0};
+
 bool log_enabled()
 {
   static const bool v = [] {
     const char* e = std::getenv("CUOPT_SHARDED_LOG");
-    return e != nullptr && e[0] == '1';
+    const bool on = e != nullptr && e[0] == '1';
+    if (on) {
+      std::atexit([] {
+        std::fprintf(stderr,
+                     "[sharded_shim] coverage: spmv %lu served / %lu forwarded, spmm %lu served / %lu forwarded\n",
+                     static_cast<unsigned long>(n_spmv_served.load()),
+                     static_cast<unsigned long>(n_spmv_forwarded.load()),
+                     static_cast<unsigned long>(n_spmm_served.load()),
+                     static_cast<unsigned long>(n_spmm_forwarded.load()));
+      });
+    }
+    return on;
   }();
   return v;
 }
@@ -138,6 +156,7 @@ cusparseStatus_t forward_spmv(cusparseHandle_t handle,
                               double* buffer,
                               cudaStream_t stream)
 {
+  ++n_spmv_forwarded;
   cusparseStatus_t st = cusparseSetStream(handle, stream);
   if (st != CUSPARSE_STATUS_SUCCESS) { return st; }
   return cusparseSpMV(handle, op_a, alpha, mat_a, vec_x, beta, vec_y, CUDA_R_64F, alg, buffer);
@@ -155,6 +174,7 @@ cusparseStatus_t forward_spmm(cusparseHandle_t handle,
                               double* buffer,
                               cudaStream_t stream)
 {
+  ++n_spmm_forwarded;
   cusparseStatus_t st = cusparseSetStream(handle, stream);
   if (st != CUSPARSE_STATUS_SUCCESS) { return st; }
   return cusparseSpMM(handle, op_a, op_b, alpha, mat_a, mat_b, beta, mat_c, CUDA_R_64F, alg, buffer);
@@ -205,6 +225,7 @@ cusparseStatus_t spmv_f64(cusparseHandle_t handle,
     std::fprintf(stderr, "[sharded_shim] spmv fell back after error: %s\n", ex.what());
     return forward_spmv(handle, op_a, d_alpha, mat_a, vec_x, d_beta, vec_y, alg, external_buffer, stream);
   }
+  ++n_spmv_served;
   return CUSPARSE_STATUS_SUCCESS;
 }
 
@@ -248,6 +269,7 @@ cusparseStatus_t spmm_f64(cusparseHandle_t handle,
     std::fprintf(stderr, "[sharded_shim] spmm fell back after error: %s\n", ex.what());
     return forward_spmm(handle, op_a, op_b, d_alpha, mat_a, mat_b, d_beta, mat_c, alg, external_buffer, stream);
   }
+  ++n_spmm_served;
   return CUSPARSE_STATUS_SUCCESS;
 }
 
