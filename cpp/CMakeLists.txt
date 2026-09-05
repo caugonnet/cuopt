@@ -644,6 +644,13 @@ if(CUOPT_SHARDED_CCCL_DIR)
     "${CUOPT_SHARDED_CCCL_DIR}/cudax/include;${CUOPT_SHARDED_CCCL_DIR}/libcudacxx/include;${CUOPT_SHARDED_CCCL_DIR}/cub;${CUOPT_SHARDED_CCCL_DIR}/thrust")
 endif()
 
+# GCC 13 emits a -Wnonnull false positive from papilo's VeriPb headers at -O3;
+# do not promote it to an error in the TUs that include papilo.
+set_source_files_properties(
+  src/mip_heuristics/presolve/third_party_presolve.cpp
+  src/mip_heuristics/presolve/gf2_presolve.cpp
+  PROPERTIES COMPILE_OPTIONS "-Wno-error=nonnull")
+
 add_library(cuopt_objs OBJECT
         ${CUOPT_SRC_FILES}
 )
@@ -854,6 +861,7 @@ target_link_libraries(cuopt
         PUBLIC
         CUDA::cublas
         CUDA::cusparse
+        CUDA::cuda_driver
         rmm::rmm
         rapids_logger::rapids_logger
         CCCL::CCCL
@@ -1098,6 +1106,7 @@ if (BUILD_LP_BENCHMARKS)
             cuopt
             OpenMP::OpenMP_CXX
             PRIVATE
+            argparse::argparse
     )
     if (NOT DEFINED INSTALL_TARGET OR "${INSTALL_TARGET}" STREQUAL "")
         target_link_options(solve_LP PRIVATE -Wl,--enable-new-dtags)

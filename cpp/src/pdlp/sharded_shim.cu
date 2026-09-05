@@ -71,7 +71,14 @@ struct entry_t {
 };
 
 std::mutex registry_mutex;
-std::unordered_map<cusparseSpMatDescr_t, entry_t> registry;
+// Deliberately leaked, like the group and handles: entries own per-place
+// device memory (rebased offsets) whose deallocation cannot run during
+// static destruction after CUDA teardown.
+std::unordered_map<cusparseSpMatDescr_t, entry_t>& get_registry()
+{
+  static auto* r = new std::unordered_map<cusparseSpMatDescr_t, entry_t>();
+  return *r;
+}
 
 // Adopt (or re-adopt) the matrix behind @p mat. Returns nullptr when the
 // descriptor is not a plain int32/FP64 zero-based CSR the tier can serve.
@@ -92,7 +99,7 @@ entry_t* lookup(cusparseSpMatDescr_t mat)
   }
 
   std::lock_guard<std::mutex> lock(registry_mutex);
-  entry_t& e = registry[mat];
+  entry_t& e = get_registry()[mat];
   if (e.A && e.rows == rows && e.cols == cols && e.nnz == nnz && e.offsets == offsets && e.colinds == colinds &&
       e.values == values) {
     return &e;
